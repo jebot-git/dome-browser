@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Own a private, unpublished context throughout consumer initialization.
 use std::any::Any;
+// Hardware-buffer backends expose recovery operations through this trait.
+#[cfg(any(target_os = "android", target_env = "ohos"))]
+use surfman::device::Device as _;
 use surfman::{Context, Device, Error, Surface};
 
 pub struct PendingContext {

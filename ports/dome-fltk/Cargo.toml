@@ -42,6 +42,8 @@ mail-parser = { version = "=1.0.0", features = ["full_encoding"] }
 webpki-roots = { workspace = true }
 
 [dev-dependencies]
+rcgen = { version = "=0.14.8", default-features = false, features = ["pem", "aws_lc_rs"] }
+time = { workspace = true }
 gleam = { workspace = true }
 
 [build-dependencies]

@@ -2,6 +2,9 @@
 //! Keep native context ownership together through initialization and retirement.
 use std::{any::Any, cell::RefCell, rc::Rc};
 
+// Mobile Surfman backends expose recovery capability defaults through the trait.
+#[cfg(any(target_os = "android", target_env = "ohos"))]
+use surfman::device::Device as _;
 use surfman::chains::SwapChain;
 use surfman::{Context, Device, Error};
 

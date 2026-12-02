@@ -11,6 +11,9 @@ use euclid::{
 use glow::{self as gl, Context as Gl, HasContext};
 use profile_traits::generic_callback::GenericCallback as ProfileGenericCallback;
 use raw_window_handle::DisplayHandle;
+// Hardware-buffer backends expose recovery operations through this trait.
+#[cfg(any(target_os = "android", target_env = "ohos"))]
+use surfman::device::Device as _;
 use surfman::chains::{PreserveBuffer, SurfaceConsumer, SwapChain, SwapChains, SwapChainsAPI};
 use surfman::{
     Adapter, Connection, Context as SurfmanContext, ContextAttributeFlags, ContextAttributes,

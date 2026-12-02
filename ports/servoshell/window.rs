@@ -439,6 +439,8 @@ pub(crate) trait PlatformWindow {
     fn theme(&self) -> servo::Theme {
         servo::Theme::Light
     }
+    #[cfg(all(target_os = "android", feature = "antares-embedder"))]
+    fn set_theme(&self, _theme: servo::Theme) {}
     fn window_rect(&self) -> DeviceIndependentIntRect;
     fn maximize(&self, _: &WebView) {}
     fn has_platform_focus(&self) -> bool {

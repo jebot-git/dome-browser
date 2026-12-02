@@ -16,6 +16,8 @@ pub(super) struct Transfer {
     reader:Box<dyn AsyncRead+Unpin+Send>,
     completion:Option<Completion>,
     destination:Option<PathBuf>,
+    #[cfg(any(target_os = "android", test))]
+    save_completion: Option<super::SaveCompletion>,
 }
 enum Sink<'a> { Channel(&'a mpsc::UnboundedSender<Data>), File(&'a mut tokio::fs::File) }
 
@@ -33,12 +35,19 @@ async fn interrupt<T>(future:impl Future<Output=Result<T,Error>>,cancelled:&(imp
 }
 impl Transfer {
     pub(super) fn new(mime:String,length:Option<u64>,reader:impl AsyncRead+Unpin+Send+'static)->Self {
-        Self {mime,length,reader:Box::new(reader),completion:None,destination:None}
+        Self {mime,length,reader:Box::new(reader),completion:None,destination:None,
+            #[cfg(any(target_os = "android", test))]
+            save_completion:None,
+        }
     }
     pub(super) fn with_completion(mut self,future:impl Future<Output=Result<(),Error>>+Send+'static)->Self {
         self.completion=Some(Box::pin(future));self
     }
     pub(super) fn also_save_to(mut self,path:PathBuf)->Self {self.destination=Some(path);self}
+    #[cfg(any(target_os = "android", test))]
+    pub(super) fn with_save_completion(mut self, completion: super::SaveCompletion) -> Self {
+        self.save_completion = Some(completion); self
+    }
     async fn pump(&mut self,sink:&mut Sink<'_>,cancelled:&(impl Fn()->bool+Sync))->Result<u64,Error> {
         let mut destination=match self.destination.take() {Some(path)=>Some(interrupt(Save::create(&path),cancelled).await?),None=>None};
         let mut bytes=vec![0;CHUNK];let mut received=0u64;
@@ -86,6 +95,10 @@ impl Transfer {
         let (sender,receiver)=mpsc::unbounded_channel();*done=Some((sender.clone(),receiver));
         tokio::spawn(async move {
             let result=self.pump(&mut Sink::Channel(&sender),&||context.is_cancelled()).await;
+            #[cfg(any(target_os = "android", test))]
+            if let Some(completion) = self.save_completion.take() {
+                completion.finish(&result.as_ref().map(|_| ()).map_err(|error| *error));
+            }
             *body.lock()=ResponseBody::Done(Vec::new());
             let terminal=match result {
                 Ok(_)=>Data::Done,

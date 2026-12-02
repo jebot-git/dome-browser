@@ -1,0 +1,40 @@
+[package]
+name = "dome-smallnet-tests"
+version = "0.1.0"
+edition.workspace = true
+license = "GPL-3.0-or-later"
+publish = false
+
+[lib]
+path = "lib.rs"
+doctest = false
+
+[dependencies]
+net = { workspace = true }
+net_traits = { workspace = true }
+embedder_traits = { workspace = true }
+servo-base = { workspace = true }
+servo-url = { workspace = true }
+fonts = { workspace = true, features = ["outline-fonts"] }
+socket2 = { workspace = true }
+image = { workspace = true }
+url = { workspace = true }
+libc = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+rustls = { workspace = true, features = ["aws-lc-rs"] }
+sha2 = { workspace = true }
+uuid = { workspace = true }
+tokio = { workspace = true, features = ["net", "io-util", "time", "sync", "macros", "fs"] }
+percent-encoding = { workspace = true }
+mime_guess = { workspace = true }
+mime = { workspace = true }
+encoding_rs = { workspace = true }
+tokio-rustls = { workspace = true }
+x509-cert = "=0.2.5"
+language-tags = "=0.3.2"
+base64 = { workspace = true }
+mail-parser = { version = "=1.0.0", features = ["full_encoding"] }
+webpki-roots = { workspace = true }
+rcgen = { version = "=0.14.8", default-features = false, features = ["pem", "aws_lc_rs"] }
+time = { workspace = true }

@@ -4,6 +4,19 @@
 
 use cfg_if::cfg_if;
 
+// Share Dome's actual protocol implementations; the FLTK UI is not linked.
+#[cfg(all(any(target_os = "android", test), feature = "antares-embedder"))]
+#[path = "../dome-fltk/src/smallnet.rs"]
+mod smallnet;
+#[cfg(all(any(target_os = "android", test), feature = "antares-embedder"))]
+#[path = "../dome-fltk/src/storage.rs"]
+mod storage;
+#[cfg(all(any(target_os = "android", test), feature = "antares-embedder"))]
+#[path = "../dome-fltk/src/identities.rs"]
+mod identities;
+#[cfg(all(any(target_os = "android", test), feature = "antares-embedder"))]
+mod smallnet_bridge;
+
 #[cfg(test)]
 mod test;
 

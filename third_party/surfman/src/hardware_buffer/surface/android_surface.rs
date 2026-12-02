@@ -15,6 +15,7 @@ use super::super::context::Context;
 use super::super::device::Device;
 use super::{Surface, SurfaceTexture};
 use crate::base::egl::device::EGL_FUNCTIONS;
+use crate::base::egl::error::ToWindowingApiError;
 use crate::base::egl::ffi::EGLImageKHR;
 use crate::base::egl::ffi::EGL_EXTENSION_FUNCTIONS;
 use crate::base::egl::ffi::EGL_IMAGE_PRESERVED_KHR;
@@ -145,8 +146,17 @@ impl Device {
         context: &Context,
         native_window: *mut ANativeWindow,
     ) -> Result<Surface, Error> {
+        if native_window.is_null() {
+            return Err(Error::SurfaceCreationFailed(WindowingApiError::BadNativeWindow));
+        }
         let width = ANativeWindow_getWidth(native_window);
         let height = ANativeWindow_getHeight(native_window);
+        // SurfaceView queues can be abandoned between Android's UI callback
+        // and the queued GL-thread command. This is a lifecycle error, not a
+        // process invariant: the host can retry with the replacement Surface.
+        if width <= 0 || height <= 0 {
+            return Err(Error::SurfaceCreationFailed(WindowingApiError::BadNativeWindow));
+        }
 
         EGL_FUNCTIONS.with(|egl| {
             let egl_surface = egl.CreateWindowSurface(
@@ -155,7 +165,9 @@ impl Device {
                 native_window as *const c_void,
                 ptr::null(),
             );
-            assert_ne!(egl_surface, egl::NO_SURFACE);
+            if egl_surface == egl::NO_SURFACE {
+                return Err(Error::SurfaceCreationFailed(egl.GetError().to_windowing_api_error()));
+            }
 
             Ok(Surface {
                 context_id: context.id,

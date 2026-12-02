@@ -441,8 +441,14 @@ pub async fn main_fetch(
     // Step 1: Let request be fetchParam's request.
     let request = &mut fetch_params.request;
     send_early_httprequest_to_devtools(request, context);
-    // Step 2: Let response be null.
-    let mut response = None;
+    // Step 2: Start with a policy error when blocked. It must follow the common
+    // response/EOF path below so callers always receive completion callbacks.
+    // Returning here leaves fetch promises and document loads pending forever.
+    let mut response = crate::content_blocker::should_block(&request.current_url()).then(|| {
+        Response::network_error(NetworkError::ResourceLoadError(
+            "Blocked by the user content policy".into(),
+        ))
+    });
 
     // Servo internal: return a crash error when a crash error page is needed
     if let Some(ref details) = request.crash {

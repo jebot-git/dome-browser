@@ -46,6 +46,9 @@ use servo_canvas_traits::webgl::{
     WebGLSamplerId, WebGLShaderId, WebGLSyncId, WebGLTextureId, WebGLVersion, WebGLVertexArrayId,
     YAxisTreatment,
 };
+// Hardware-buffer backends expose recovery operations through this trait.
+#[cfg(any(target_os = "android", target_env = "ohos"))]
+use surfman::device::Device as _;
 use surfman::chains::{PreserveBuffer, SwapChains, SwapChainsAPI};
 use surfman::{
     self, Context, ContextAttributeFlags, ContextAttributes, Device, GLVersion, SurfaceAccess,

@@ -9,6 +9,9 @@ use std::rc::Rc;
 
 use euclid::{Point2D, Rect, Size2D};
 use glow::{self as gl, Context as Gl, HasContext};
+// Hardware-buffer backends expose recovery operations through this trait.
+#[cfg(any(target_os = "android", target_env = "ohos"))]
+use surfman::device::Device as _;
 use surfman::chains::{PreserveBuffer, SwapChains, SwapChainsAPI};
 use surfman::{Context as SurfmanContext, Device as SurfmanDevice, SurfaceAccess, SurfaceTexture};
 use webxr_api::{

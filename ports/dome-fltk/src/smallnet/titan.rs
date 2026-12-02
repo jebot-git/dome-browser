@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Explicit Titan submission. Navigation itself never sends an upload.
 //! gemini://transjovian.org/titan/The%20Titan%20Specification
+#[path = "titan/ui.rs"]
 mod ui;
 use super::{Error, gemini, normalize_address};
 use std::{path::Path, sync::atomic::{AtomicU64, Ordering}, time::Duration};

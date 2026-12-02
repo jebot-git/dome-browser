@@ -9,6 +9,7 @@ members = [
     "ffi/capi",
     "ports/servoshell",
     "ports/dome-fltk",
+    "ports/dome-smallnet-tests",
     "tests/capi",
     "tests/unit/*",
 ]

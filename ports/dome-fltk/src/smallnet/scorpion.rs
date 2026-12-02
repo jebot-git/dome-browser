@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Scorpion R retrieval and document framing, from the author's draft specification.
 //! https://github.com/zzo38/scorpion/blob/2847eb5f07d1a6e74afe24754829d5e16bcd4fdc/Specification
+#[path = "scorpion/charset.rs"]
 mod charset;
+#[path = "scorpion/document.rs"]
 mod document;
 use super::{Error,MAX_BYTES,MAX_REQUEST,normalize_address,transfer};
 use tokio::io::{AsyncRead,AsyncReadExt,AsyncWrite,AsyncWriteExt,BufReader};

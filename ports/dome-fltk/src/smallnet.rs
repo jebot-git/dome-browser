@@ -1,21 +1,38 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Native smallnet loading. Remote documents use existing layout and no scripts.
+#[path = "smallnet/document.rs"]
 mod document;
+#[path = "smallnet/ask.rs"]
 mod ask;
+#[path = "smallnet/gopher.rs"]
 mod gopher;
+#[path = "smallnet/gemini.rs"]
 mod gemini;
+#[path = "smallnet/mercury.rs"]
 mod mercury;
+#[path = "smallnet/guppy.rs"]
 mod guppy;
+#[path = "smallnet/dict.rs"]
 mod dict;
+#[path = "smallnet/cso.rs"]
 mod cso;
+#[path = "smallnet/news.rs"]
 mod news;
+#[path = "smallnet/scorpion.rs"]
 mod scorpion;
+#[path = "smallnet/titan.rs"]
 mod titan;
+#[path = "smallnet/scroll.rs"]
 mod scroll;
+#[path = "smallnet/ftp.rs"]
 mod ftp;
+#[path = "smallnet/fsp.rs"]
 mod fsp;
+#[path = "smallnet/whois.rs"]
 mod whois;
+#[path = "smallnet/transfer.rs"]
 mod transfer;
+#[path = "smallnet/spartan.rs"]
 mod spartan;
 
 use std::{collections::VecDeque, future::Future, pin::Pin, sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}}, time::Duration};
@@ -74,6 +91,55 @@ struct Shared {
     news: news::Store,
     scorpion: scorpion::Store,
     wake: Arc<AtomicBool>,
+    notifier: Option<Arc<dyn Fn() + Send + Sync>>,
+    identity_locations: Option<crate::identities::Locations>,
+    #[cfg(any(target_os = "android", test))]
+    completed_saves: Mutex<VecDeque<CompletedSave>>,
+}
+
+#[cfg(any(target_os = "android", test))]
+pub struct CompletedSave {
+    pub owner: String,
+    pub path: std::path::PathBuf,
+    pub success: bool,
+    pub error: Option<String>,
+}
+
+impl Shared {
+    fn notify(&self) {
+        self.wake.store(true, Ordering::Release);
+        if let Some(notifier) = &self.notifier { notifier(); }
+    }
+    #[cfg(any(target_os = "android", test))]
+    fn completed_save(&self, owner: String, path: std::path::PathBuf, result: Result<(), Error>) {
+        {
+            let mut queue = self.completed_saves.lock().unwrap_or_else(|error| error.into_inner());
+            if queue.len() >= 128 { queue.pop_front(); }
+            queue.push_back(CompletedSave { owner, path, success: result.is_ok(), error: result.err().map(|error| error.message().to_owned()) });
+        }
+        self.notify();
+    }
+}
+
+#[cfg(any(target_os = "android", test))]
+struct SaveCompletion {
+    shared: Arc<Shared>, owner: String, path: std::path::PathBuf, completed: bool,
+}
+#[cfg(any(target_os = "android", test))]
+impl SaveCompletion {
+    fn new(shared: Arc<Shared>, owner: String, path: std::path::PathBuf) -> Self {
+        Self { shared, owner, path, completed: false }
+    }
+    fn finish(mut self, result: &Result<(), Error>) {
+        self.completed = true;
+        self.shared.completed_save(self.owner.clone(), self.path.clone(), *result);
+    }
+}
+#[cfg(any(target_os = "android", test))]
+impl Drop for SaveCompletion {
+    fn drop(&mut self) {
+        if !self.completed { self.shared.completed_save(self.owner.clone(), self.path.clone(), Err(Error::Cancelled)); }
+    }
 }
 
 #[derive(Clone)]
@@ -98,8 +164,39 @@ impl Smallnet {
     pub fn with_profile(wake: Arc<AtomicBool>, profile: &std::path::Path) -> Self { Self::create(wake, Some(profile.join("gemini-trust.json"))) }
 
     fn create(wake: Arc<AtomicBool>, trust: Option<std::path::PathBuf>) -> Self {
+        Self::create_options(wake, trust, None, None)
+    }
+    /// Embedder-owned storage and a native event-loop wakeup. Desktop callers
+    /// retain the existing host identity discovery and AtomicBool polling path.
+    pub fn with_profile_options(wake: Arc<AtomicBool>, profile: &std::path::Path,
+        locations: crate::identities::Locations, notifier: Arc<dyn Fn() + Send + Sync>) -> Self {
+        Self::create_options(wake, Some(profile.join("gemini-trust.json")), Some(locations), Some(notifier))
+    }
+    fn create_options(wake: Arc<AtomicBool>, trust: Option<std::path::PathBuf>,
+        identity_locations: Option<crate::identities::Locations>, notifier: Option<Arc<dyn Fn() + Send + Sync>>) -> Self {
         let news=news::Store::new(trust.as_ref().and_then(|p|p.parent()).map(|p|p.join("news-servers.json")));
-        Self(Arc::new(Shared { news, scorpion:scorpion::Store::default(), prompts: Mutex::new(VecDeque::new()), notices: Mutex::new(VecDeque::new()), inputs: Mutex::new(VecDeque::new()), private_loads: Mutex::new(Vec::new()), gemini: gemini::Store::new(trust), wake }))
+        Self(Arc::new(Shared { news, scorpion:scorpion::Store::default(), prompts: Mutex::new(VecDeque::new()), notices: Mutex::new(VecDeque::new()), inputs: Mutex::new(VecDeque::new()), private_loads: Mutex::new(Vec::new()), gemini: gemini::Store::new(trust), wake, notifier, identity_locations,
+            #[cfg(any(target_os = "android", test))]
+            completed_saves: Mutex::new(VecDeque::new()),
+        }))
+    }
+    #[cfg(any(target_os = "android", test))]
+    pub fn next_completed_save(&self, owner: &str) -> Option<CompletedSave> {
+        let mut queue = self.0.completed_saves.lock().unwrap_or_else(|error| error.into_inner());
+        let index = queue.iter().position(|item| item.owner == owner)?;
+        queue.remove(index)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn enqueue_prompt_for_test(&self, owner: &str, form: Option<String>) -> oneshot::Receiver<Option<String>> {
+        let (answer, receiver) = oneshot::channel();
+        self.0.prompts.lock().unwrap().push_back(Prompt { target: owner.into(), message: "Fixture prompt".into(), form, answer });
+        self.0.notify();
+        receiver
+    }
+    #[cfg(test)]
+    pub(crate) fn complete_save_for_test(&self, owner: &str, path: std::path::PathBuf, success: bool) {
+        self.0.completed_save(owner.into(), path, if success { Ok(()) } else { Err(Error::Cancelled) });
     }
 
     pub fn registry(&self) -> ProtocolRegistry {
@@ -208,12 +305,19 @@ impl Handler {
         let label=protocol_label(url);
         let spec=serde_json::json!({"title":format!("Save {label} file"),"origin":url.as_str(),"submit_label":"Save","description":"Choose a local destination for the retrieved file.",
             "fields":[{"kind":"save","label":format!("{} ({} bytes)",mime,bytes.len()),"value":suggestion,"file_title":format!("Save {label} file"),"options":[]}]});
-        let answer=self.prompt_with_form(owner,String::new(),Some(spec.to_string()),context).await?;
+        let answer=self.prompt_with_form(owner.clone(),String::new(),Some(spec.to_string()),context).await?;
         let fields:serde_json::Value=serde_json::from_str(&answer).map_err(|_|Error::Address)?;
         let path=fields.as_array().filter(|fields|fields.len()==1).and_then(|fields|fields[0]["value"].as_str()).ok_or(Error::Address)?;
         let path=std::path::PathBuf::from(path);
+        #[cfg(any(target_os = "android", test))]
+        let completion = SaveCompletion::new(self.0.clone(), owner, path.clone());
         if context.is_cancelled(){return Err(Error::Cancelled);}
-        tokio::task::spawn_blocking(move ||ask::save(&path,&bytes)).await.map_err(|_|Error::Transport)??;
+        tokio::task::spawn_blocking(move || {
+            let result = ask::save(&path,&bytes);
+            #[cfg(any(target_os = "android", test))]
+            completion.finish(&result);
+            result
+        }).await.map_err(|_|Error::Transport)??;
         Ok(Resource::Document(Content::html(document::plain(url,&format!("{label} file saved to the selected destination.")))))
     }
 
@@ -222,10 +326,15 @@ impl Handler {
         let size=stream.length.map(|n|format!("{n} bytes")).unwrap_or_else(||"streaming transfer".into());
         let spec=serde_json::json!({"title":format!("Save {label} file"),"origin":url.as_str(),"submit_label":"Save","description":"Choose a local destination for this file.",
             "fields":[{"kind":"save","label":format!("{} ({size})",stream.mime),"value":suggestion,"file_title":format!("Save {label} file"),"options":[]}]});
-        let answer=self.prompt_with_form(owner,String::new(),Some(spec.to_string()),context).await?;
+        let answer=self.prompt_with_form(owner.clone(),String::new(),Some(spec.to_string()),context).await?;
         let fields:serde_json::Value=serde_json::from_str(&answer).map_err(|_|Error::Address)?;
         let path=fields.as_array().filter(|fields|fields.len()==1).and_then(|fields|fields[0]["value"].as_str()).ok_or(Error::Address)?;
-        stream.save(std::path::Path::new(path),context).await?;
+        #[cfg(any(target_os = "android", test))]
+        let completion = SaveCompletion::new(self.0.clone(), owner, path.into());
+        let result = stream.save(std::path::Path::new(path),context).await;
+        #[cfg(any(target_os = "android", test))]
+        completion.finish(&result);
+        result?;
         Ok(Resource::Document(Content::html(document::plain(url,&format!("{label} file saved to the selected destination.")))))
     }
 
@@ -400,7 +509,10 @@ impl Handler {
 
     async fn choose_tls_identity(&self, owner: String, target: &Url, pin: &gemini::Pin, status: u8, message: String, tls12: bool, context: &FetchContext) -> Result<gemini::Binding, Error> {
         let label=protocol_label(target);
-        let locations = crate::identities::Locations::current().map_err(|_| Error::Identity)?;
+        let locations = match &self.0.identity_locations {
+            Some(locations) => locations.clone(),
+            None => crate::identities::Locations::current().map_err(|_| Error::Identity)?,
+        };
         let lookup = locations.clone();
         let candidates = tokio::task::spawn_blocking(move || crate::identities::discover(&lookup)).await.map_err(|_| Error::Identity)?.map_err(|_| Error::Identity)?;
         let mut options: Vec<_> = candidates.iter().map(|item| item.label.clone()).collect();
@@ -429,7 +541,8 @@ impl Handler {
             let name = fields[0]["value"].as_str().ok_or(Error::Address)?.to_owned();
             let address = fields[1]["value"].as_str().ok_or(Error::Address)?.to_owned();
             let cancelled = Arc::new(AtomicBool::new(false)); let _guard = StopIdentityWorker(cancelled.clone());
-            let worker = tokio::task::spawn_blocking(move || crate::identities::create(&locations, &name, &address, &cancelled));
+            let creation_locations = locations.clone();
+            let worker = tokio::task::spawn_blocking(move || crate::identities::create(&creation_locations, &name, &address, &cancelled));
             let created = cancellable(async { worker.await.map_err(|_| Error::Identity)?.map_err(|_| Error::Identity) }, context, 35).await?;
             created.source
         } else if selected == candidates.len()+1 {
@@ -450,6 +563,10 @@ impl Handler {
             // manually imported PEM files that originally had no catalog ID.
             if let crate::identities::Source::Pem { fingerprint, .. } = &mut binding.identity {
                 *fingerprint = Some(identity.fingerprint());
+            }
+            #[cfg(target_os = "android")]
+            if matches!(binding.identity, crate::identities::Source::Pem { .. }) {
+                binding.identity = crate::identities::persist_import(&locations, &binding.identity, &identity.fingerprint(), &AtomicBool::new(false)).map_err(|_| Error::Identity)?;
             }
             Ok::<_, Error>(binding)
         }).await.map_err(|_| Error::Certificate)??;
@@ -575,7 +692,8 @@ impl Handler {
                     notices.retain(|(existing,_)|existing!=&owner);
                     if notices.len()>=32 {notices.pop_front();}
                     notices.push_back((owner.clone(),format!("Guppy redirected to {next}")));
-                    self.0.wake.store(true,Ordering::Release);
+                    drop(notices);
+                    self.0.notify();
                 }
                 state.redirects += 1;
                 if next.scheme()!=target.scheme(){state.metadata=false;state.identity=None;}
@@ -707,21 +825,26 @@ impl Handler {
     }
 
     async fn prompt_with_form(&self, owner: String, message: String, form: Option<String>, context: &FetchContext) -> Result<String, Error> {
-        let (answer, receive) = oneshot::channel();
+        let (answer, mut receive) = oneshot::channel();
         {
             let mut prompts = self.0.prompts.lock().unwrap_or_else(|e| e.into_inner());
             prompts.retain(|prompt| !prompt.answer.is_closed());
             if prompts.len() >= 32 { return Err(Error::Transport); }
             prompts.push_back(Prompt { target: owner, message, form, answer });
         }
-        self.0.wake.store(true, Ordering::Release);
+        self.0.notify();
         // User interaction has no network deadline. Navigation cancellation or
         // dropping the native prompt still releases the pending load.
-        let receive = async { receive.await.map_err(|_| Error::Cancelled)?.ok_or(Error::Cancelled) };
-        tokio::pin!(receive);
         loop {
+            // Accepted destinations must reach the caller's completion guard,
+            // even if cancellation arrived alongside the user's answer.
+            match receive.try_recv() {
+                Ok(answer) => return answer.ok_or(Error::Cancelled),
+                Err(oneshot::error::TryRecvError::Closed) => return Err(Error::Cancelled),
+                Err(oneshot::error::TryRecvError::Empty) => {},
+            }
             if context.is_cancelled() { return Err(Error::Cancelled); }
-            tokio::select! { value = &mut receive => return value, _ = tokio::time::sleep(Duration::from_millis(100)) => {} }
+            tokio::select! { biased; value = &mut receive => return value.map_err(|_| Error::Cancelled)?.ok_or(Error::Cancelled), _ = tokio::time::sleep(Duration::from_millis(100)) => {} }
         }
     }
 
@@ -875,6 +998,14 @@ impl Handler {
                 let mut spec = serde_json::to_value(&form).map_err(|_| Error::Response)?;
                 spec["origin"] = serde_json::json!(format!("Gopher+ form — {}:{}", url.host_str().unwrap_or(""), url.port().unwrap_or(70)));
                 let answer = self.prompt_with_form(owner.clone().ok_or(Error::Cancelled)?, String::new(), Some(spec.to_string()), context).await?;
+                #[cfg(any(target_os = "android", test))]
+                let mut save_completion = {
+                    let fields: Vec<serde_json::Value> = serde_json::from_str(&answer).map_err(|_| Error::Address)?;
+                    form.fields.iter().zip(fields).find(|(field,_)| field.kind == "save")
+                        .and_then(|(_,answer)| answer["value"].as_str().map(std::path::PathBuf::from))
+                        .filter(|path| path.is_absolute())
+                        .map(|path| SaveCompletion::new(self.0.clone(), owner.clone().unwrap_or_default(), path))
+                };
                 let submission = tokio::task::spawn_blocking(move || form.submission(&answer)).await.map_err(|_| Error::Transport)??;
                 if context.is_cancelled() { return Err(Error::Cancelled); }
                 transfer = parsed.with_command(gopher::Command::Default);
@@ -883,8 +1014,15 @@ impl Handler {
                 opened=self.open_gopher(url,&transfer,Some(&submission.bytes),download || submission.save.is_some(),owner.as_deref(),context).await?;
                 if let Some(path)=submission.save {
                     if let gopher::Opened::Stream(stream)=opened {
-                        if download {return Ok(Resource::Stream(stream.also_save_to(path)));}
-                        stream.save(&path,context).await?;
+                        if download {
+                            #[cfg(any(target_os = "android", test))]
+                            let stream = match save_completion.take() { Some(completion) => stream.with_save_completion(completion), None => stream };
+                            return Ok(Resource::Stream(stream.also_save_to(path)));
+                        }
+                        let result = stream.save(&path,context).await;
+                        #[cfg(any(target_os = "android", test))]
+                        if let Some(completion) = save_completion.take() { completion.finish(&result); }
+                        result?;
                         return Ok(Resource::Document(Content::html(document::plain(url, "Gopher+ response saved to the selected file."))));
                     }
                 }
@@ -1311,4 +1449,28 @@ mod tests {
         assert_eq!(result, Err(Error::TooLarge));
         server.await.unwrap();
     }
+    #[test]
+    fn actual_save_completion_follows_atomic_write_and_cancellation() {
+        let profile = std::env::temp_dir().join(format!("dome-save-events-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&profile).unwrap();
+        let notifications = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = notifications.clone();
+        let smallnet = Smallnet::with_profile_options(Arc::new(AtomicBool::new(false)), &profile, crate::identities::Locations { data: profile.join("data"), config: profile.join("config") }, Arc::new(move || {counter.fetch_add(1, Ordering::SeqCst);}));
+        let path = profile.join("download.bin");
+        let guard = SaveCompletion::new(smallnet.0.clone(), "view-a".into(), path.clone());
+        assert!(smallnet.next_completed_save("view-a").is_none());
+        let result = ask::save(&path, b"download\0bytes");
+        guard.finish(&result);
+        let event = smallnet.next_completed_save("view-a").unwrap();
+        assert!(event.success); assert_eq!(event.path, path); assert_eq!(std::fs::read(&path).unwrap(), b"download\0bytes");
+        assert!(smallnet.next_completed_save("view-a").is_none());
+        let cancelled = profile.join("cancelled.bin");
+        drop(SaveCompletion::new(smallnet.0.clone(), "view-b".into(), cancelled.clone()));
+        assert!(smallnet.next_completed_save("view-a").is_none());
+        let event = smallnet.next_completed_save("view-b").unwrap();
+        assert!(!event.success); assert_eq!(event.error.as_deref(), Some("Smallnet load cancelled")); assert!(!cancelled.exists());
+        assert_eq!(notifications.load(Ordering::SeqCst), 2);
+        std::fs::remove_dir_all(profile).unwrap();
+    }
+
 }

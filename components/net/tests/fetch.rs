@@ -1723,3 +1723,56 @@ fn test_clientless_reporting_retains_interceptor_ancestry() {
         assert!(intercepted.referrer_url.is_none());
     }
 }
+
+
+/// A blocked fetch must deliver response and EOF, including when reached through
+/// a redirect. Otherwise document loads and JavaScript fetch promises hang.
+#[test]
+fn content_policy_blocking_completes_initial_and_redirected_fetches() {
+    struct ResetPolicy;
+    impl Drop for ResetPolicy {
+        fn drop(&mut self) { net::content_blocker::configure("", false, false); }
+    }
+    #[derive(Default)]
+    struct CompletionTarget { response: usize, eof: usize }
+    impl FetchTaskTarget for CompletionTarget {
+        fn process_request_body(&mut self, _: &Request) {}
+        fn process_response(&mut self, _: &Request, response: &Response) {
+            assert!(response.is_network_error());
+            self.response += 1;
+        }
+        fn process_response_chunk(&mut self, _: &Request, _: bytes::Bytes) {
+            panic!("Blocked requests must not deliver body bytes");
+        }
+        fn process_response_eof(&mut self, _: &Request, response: &Response) {
+            assert!(response.is_network_error());
+            self.eof += 1;
+        }
+        fn process_csp_violations(&mut self, _: &Request, _: Vec<csp::Violation>) {}
+        fn process_response_length_hint(&mut self, _: &Request, _: usize) {}
+    }
+    let _reset = ResetPolicy;
+    // A unique domain avoids changing policy for unrelated concurrent tests.
+    net::content_blocker::configure("||blocked.solipsism-policy.test^", true, false);
+    let blocked = ServoUrl::parse("http://blocked.solipsism-policy.test/resource").unwrap();
+    let handler = move |_: HyperRequest<Incoming>,
+        response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
+        *response.status_mut() = StatusCode::FOUND;
+        response.headers_mut().insert(header::LOCATION,
+            HeaderValue::from_static("http://blocked.solipsism-policy.test/resource"));
+    };
+    let (server, redirect) = make_server(handler);
+    for url in [UrlWithBlobClaim::new(blocked, None), redirect] {
+        let request = RequestBuilder::new(Some(TEST_WEBVIEW_ID), url.clone(), Referrer::NoReferrer)
+            .origin(url.origin())
+            .policy_container(Default::default())
+            .build();
+        let context = new_fetch_context(None, None);
+        let mut target = CompletionTarget::default();
+        let response = spawn_blocking_task(methods::fetch(request, &mut target, &context));
+        assert!(matches!(response.get_network_error(),
+            Some(NetworkError::ResourceLoadError(message)) if message == "Blocked by the user content policy"));
+        assert_eq!((target.response, target.eof), (1, 1));
+    }
+    let _ = server.close();
+}

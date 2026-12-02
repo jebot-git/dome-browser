@@ -148,6 +148,7 @@ fn private_dir(path: &Path) -> Result<()> {
     if !metadata.is_dir() || metadata.uid() != unsafe { libc::getuid() } || metadata.mode() & 0o077 != 0 { return Err("Shared identity directory must be private and owned by you".into()); }
     Ok(())
 }
+#[cfg(not(target_os = "android"))]
 fn subject_value(value: &str) -> String {
     let mut escaped = String::new();
     for ch in value.chars() { if matches!(ch, '\\' | '/' | '+' | '=' | '#') { escaped.push('\\'); } escaped.push(ch); }
@@ -161,6 +162,74 @@ fn address(value: &str) -> Result<(String, String)> {
     Ok((mailbox.into(), host))
 }
 
+/// Android has no OpenSSL executable. Generate the same client identity
+/// semantics in-process with rcgen and the existing AWS-LC crypto provider.
+#[cfg(any(target_os = "android", test))]
+fn generate_native_pem(name: &str, mailbox: &str, host: &str, certificate: &Path, key: &Path) -> Result<()> {
+    use rcgen::{CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, KeyPair, KeyUsagePurpose, SerialNumber};
+    let mut params = CertificateParams::new(vec![host.to_owned()]).map_err(|_| "Invalid identity hostname")?;
+    params.distinguished_name = DistinguishedName::new();
+    params.distinguished_name.push(DnType::CommonName, name);
+    params.distinguished_name.push(DnType::CustomDnType(vec![0,9,2342,19200300,100,1,1]), mailbox);
+    params.not_before = time::OffsetDateTime::now_utc() - time::Duration::minutes(5);
+    params.not_after = params.not_before + time::Duration::days(1825);
+    params.serial_number = Some(SerialNumber::from_slice(uuid::Uuid::new_v4().as_bytes()));
+    params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
+    let signing_key = KeyPair::generate().map_err(|_| "Cannot generate the TLS identity key")?;
+    let cert = params.self_signed(&signing_key).map_err(|_| "Cannot generate the TLS identity certificate")?;
+    private_write(certificate, cert.pem().as_bytes())?;
+    private_write(key, signing_key.serialize_pem().as_bytes())
+}
+
+fn private_write(path: &Path, bytes: &[u8]) -> Result<()> {
+    let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(path).map_err(|_| "Cannot create private identity file")?;
+    file.write_all(bytes).and_then(|()| file.sync_all()).map_err(|_| "Cannot save private identity file".into())
+}
+
+/// Copy a validated imported identity into the durable profile catalog. Callers
+/// must validate the certificate/key pair before publication; expected_id pins
+/// this copy to that validation even if an import file is changed concurrently.
+pub fn persist_import(locations: &Locations, source: &Source, expected_id: &str, cancelled: &AtomicBool) -> Result<Source> {
+    if !valid_id(expected_id) { return Err("Invalid imported identity fingerprint".into()); }
+    let (certificate_bytes, key_bytes) = source.load()?;
+    if fingerprint(&certificate_bytes)? != expected_id { return Err("Imported certificate changed during validation".into()); }
+    // Validate the bytes being published as a pair, not merely the source paths.
+    let cert = CertificateDer::from_pem_slice(&certificate_bytes).map_err(|_| "Invalid certificate PEM")?;
+    let key = rustls::pki_types::PrivateKeyDer::from_pem_slice(&key_bytes).map_err(|_| "Invalid private key PEM")?;
+    let signing_key = rustls::crypto::aws_lc_rs::sign::any_supported_type(&key).map_err(|_| "Unsupported identity key")?;
+    rustls::sign::CertifiedKey::new(vec![cert], signing_key).keys_match().map_err(|_| "Certificate and private key do not match")?;
+    let root = locations.root(); private_dir(&root)?;
+    let _lock = lock(&root, cancelled)?;
+    let mut index = catalog(&root)?;
+    if let Some(existing) = index.identities.iter().find(|entry| entry.id == expected_id) {
+        let existing = Source::Pem { certificate: existing.certificate.clone(), key: existing.key.clone(), fingerprint: Some(expected_id.into()) };
+        existing.load()?;
+        return Ok(existing);
+    }
+    if index.identities.len() >= 256 { return Err("Shared identity catalog is full".into()); }
+    let temporary = root.join(format!(".pending-{}", uuid::Uuid::new_v4())); private_dir(&temporary)?;
+    let destination = root.join(expected_id);
+    let result = (|| {
+        if cancelled.load(Ordering::Acquire) { return Err("Identity import canceled".into()); }
+        private_write(&temporary.join("certificate.pem"), &certificate_bytes)?;
+        private_write(&temporary.join("key.pem"), &key_bytes)?;
+        if destination.exists() { return Err("An uncatalogued identity with this fingerprint already exists".into()); }
+        fs::rename(&temporary, &destination).map_err(|_| "Cannot publish imported identity")?;
+        let certificate = destination.join("certificate.pem"); let key = destination.join("key.pem");
+        index.identities.push(Entry { id: expected_id.into(), name: "Imported identity".into(), certificate: certificate.clone(), key: key.clone(), address: String::new() });
+        let json = serde_json::to_vec_pretty(&index).map_err(|_| "Cannot serialize identity catalog")?;
+        if json.len() > 1024 * 1024 { return Err("Shared identity catalog exceeds 1 MiB".into()); }
+        let stage = root.join(format!(".index-{}.tmp", uuid::Uuid::new_v4()));
+        let written: Result<()> = (|| { private_write(&stage, &json)?; fs::rename(&stage, root.join("index.json")).map_err(|_| "Cannot publish identity catalog")?; File::open(&root).and_then(|dir| dir.sync_all()).map_err(|_| "Cannot sync identity directory".into()) })();
+        if written.is_err() { let _ = fs::remove_file(stage); }
+        written?;
+        Ok(Source::Pem { certificate, key, fingerprint: Some(expected_id.into()) })
+    })();
+    if temporary.exists() { let _ = fs::remove_dir_all(temporary); }
+    result
+}
+
 pub fn create(locations: &Locations, name: &str, mailbox: &str, cancelled: &AtomicBool) -> Result<Candidate> {
     let name = name.trim();
     if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) { return Err("Enter an identity name of 1 to 64 characters".into()); }
@@ -171,6 +240,10 @@ pub fn create(locations: &Locations, name: &str, mailbox: &str, cancelled: &Atom
     let result = (|| {
         if cancelled.load(Ordering::Acquire) { return Err("Identity creation canceled".into()); }
         let certificate = temporary.join("certificate.pem"); let key = temporary.join("key.pem");
+        #[cfg(target_os = "android")]
+        generate_native_pem(name, &mailbox, &host, &certificate, &key)?;
+        #[cfg(not(target_os = "android"))]
+        {
         let subject = format!("/UID={}/CN={}",subject_value(&mailbox),subject_value(name));
         let serial = format!("0x{}",uuid::Uuid::new_v4().simple());
         let mut child = Command::new("/usr/bin/openssl").args(["req","-x509","-newkey","rsa:2048","-nodes","-utf8","-sha256","-days","1825","-subj",&subject,"-set_serial",&serial,"-addext",&format!("subjectAltName=DNS:{host}"),"-addext","basicConstraints=critical,CA:FALSE","-addext","keyUsage=critical,digitalSignature,keyEncipherment","-addext","extendedKeyUsage=clientAuth","-out"]).arg(&certificate).arg("-keyout").arg(&key).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|_| "OpenSSL is required to create a TLS identity")?;
@@ -179,6 +252,7 @@ pub fn create(locations: &Locations, name: &str, mailbox: &str, cancelled: &Atom
             if let Some(status) = child.try_wait().map_err(|_| "Cannot wait for identity creation")? { if !status.success() { return Err("Cannot create the TLS identity".into()); } break; }
             if cancelled.load(Ordering::Acquire) || Instant::now() >= deadline { let _ = child.kill(); let _ = child.wait(); return Err("Identity creation canceled or timed out".into()); }
             std::thread::sleep(Duration::from_millis(20));
+        }
         }
         fs::set_permissions(&certificate,fs::Permissions::from_mode(0o600)).map_err(|_| "Cannot protect certificate")?;
         fs::set_permissions(&key,fs::Permissions::from_mode(0o600)).map_err(|_| "Cannot protect private key")?;
@@ -252,4 +326,26 @@ mod tests {
         assert!(create(&locations,"Canceled","fixture@localhost",&AtomicBool::new(true)).is_err());
         assert!(!locations.root().join("index.json").exists());fs::remove_dir_all(root).unwrap();
     }
+    #[test]
+    fn native_generation_and_durable_import_validate_keys_and_survive_staging_cleanup() {
+        let root=std::env::temp_dir().join(format!("dome-native-identities-{}",uuid::Uuid::new_v4())); private_dir(&root).unwrap();
+        let certificate=root.join("staged-cert.pem"); let key=root.join("staged-key.pem");
+        generate_native_pem("Native / identity","fixture","localhost",&certificate,&key).unwrap();
+        let source=Source::Pem {certificate:certificate.clone(),key:key.clone(),fingerprint:None}; let (pem,private)=source.load().unwrap(); let id=fingerprint(&pem).unwrap();
+        let locations=Locations {data:root.join("data"),config:root.join("config")};
+        let durable=persist_import(&locations,&source,&id,&AtomicBool::new(false)).unwrap();
+        assert_eq!(durable.load().unwrap(),(pem.clone(),private));
+        let pem_der=CertificateDer::from_pem_slice(&pem).unwrap(); let cert=x509_cert::Certificate::from_der(pem_der.as_ref()).unwrap();
+        assert!(cert.tbs_certificate.subject.0.iter().flat_map(|rdn|rdn.0.iter()).any(|value|value.oid.to_string()=="0.9.2342.19200300.100.1.1"));
+        assert!(cert.tbs_certificate.extensions.unwrap().iter().any(|value|value.extn_id.to_string()=="2.5.29.17"));
+        // The published identity is independent of Activity/SAF cache lifetime.
+        fs::remove_file(certificate).unwrap();fs::remove_file(key).unwrap();assert!(!durable.load().unwrap().1.is_empty());
+        assert_eq!(discover(&locations).unwrap().len(),1);
+        let other_cert=root.join("other-cert.pem");let other_key=root.join("other-key.pem");generate_native_pem("Other","other","localhost",&other_cert,&other_key).unwrap();
+        let mismatched=Source::Pem {certificate:other_cert,key:match &durable {Source::Pem {key,..}=>key.clone(),_=>unreachable!()},fingerprint:None};
+        let other_id=fingerprint(&mismatched.load().unwrap().0).unwrap();
+        assert!(persist_import(&locations,&mismatched,&other_id,&AtomicBool::new(false)).is_err());assert_eq!(discover(&locations).unwrap().len(),1);
+        fs::remove_dir_all(root).unwrap();
+    }
+
 }

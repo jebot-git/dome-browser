@@ -214,7 +214,7 @@ pub(super) enum Opened { Buffered(Reply), Stream(super::transfer::Transfer) }
 
 #[derive(Clone,Copy)]
 enum Dot { Start, Leading, Carriage, EmitCarriage, FinalCarriage, Body, BodyCarriage, Done }
-enum Frame { Eof, Count(u64), Dot {state:Dot,strict:bool} }
+enum Frame { Eof, Count(u64), Dot {state:Dot,strict:bool}, Failed(std::io::ErrorKind, String) }
 struct Framed<R> {inner:R,frame:Frame}
 /// Shared strict dot framing for NNTP article source streams.
 pub(super) struct DotReader<R>(Framed<R>);
@@ -233,6 +233,7 @@ impl<R:AsyncBufRead+Unpin> AsyncRead for Framed<R> {
         if output.remaining()==0{return Poll::Ready(Ok(()));}
         match &mut this.frame {
             Frame::Eof=>Pin::new(&mut this.inner).poll_read(cx,output),
+            Frame::Failed(kind,message)=>Poll::Ready(Err(std::io::Error::new(*kind,message.clone()))),
             Frame::Count(remaining)=>{
                 if *remaining==0{return Poll::Ready(Ok(()));}
                 let limit=(*remaining).min(output.remaining() as u64)as usize;
@@ -259,11 +260,22 @@ impl<R:AsyncBufRead+Unpin> AsyncRead for Framed<R> {
                     }
                     let bytes=match Pin::new(&mut this.inner).poll_fill_buf(cx) {
                         Poll::Pending=>return if output.filled().len()>start {Poll::Ready(Ok(()))}else{Poll::Pending},
-                        Poll::Ready(Err(error))=>return Poll::Ready(Err(error)),
+                        Poll::Ready(Err(error))=>{
+                            if output.filled().len()>start {
+                                // AsyncRead may not report an error after adding
+                                // bytes to this ReadBuf. Preserve it for the next poll.
+                                this.frame=Frame::Failed(error.kind(),error.to_string());
+                                return Poll::Ready(Ok(()));
+                            }
+                            return Poll::Ready(Err(error));
+                        },
                         Poll::Ready(Ok(bytes))=>bytes,
                     };
                     if bytes.is_empty() {
-                        if *strict{return Poll::Ready(Err(std::io::ErrorKind::UnexpectedEof.into()));}
+                        if *strict {
+                            return if output.filled().len()>start {Poll::Ready(Ok(()))}
+                                else {Poll::Ready(Err(std::io::ErrorKind::UnexpectedEof.into()))};
+                        }
                         // Basic Gopher historically also accepts peers that
                         // delimit text by EOF. Keep that compatibility, while
                         // Gopher+'s explicit dot framing requires its terminator.

@@ -348,6 +348,26 @@ impl Device {
             Framebuffer::Surface(_) => {},
         }
 
+        #[cfg(target_os = "android")]
+        if matches!(context.framebuffer, Framebuffer::Surface(Surface {
+            objects: SurfaceObjects::Window { .. }, ..
+        })) {
+            // An abandoned SurfaceView queue may no longer be made current.
+            // Detach transactionally and bind this same context's owned pbuffer
+            // to flush outstanding work without touching the invalid window.
+            // Keep document/GL context ownership; only retire its presentation.
+            let previous = mem::replace(&mut context.framebuffer, Framebuffer::None);
+            if let Err(error) = self.make_context_current(context) {
+                context.framebuffer = previous;
+                return Err(error);
+            }
+            unsafe { context.gl.flush(); }
+            return match previous {
+                Framebuffer::Surface(surface) => Ok(Some(surface)),
+                _ => unreachable!(),
+            };
+        }
+
         // Make sure all changes are synchronized.
         //
         // FIXME(pcwalton): Is this necessary?
