@@ -19,8 +19,8 @@ use crate::containing_block::{ConstraintSpace, ContainingBlock, ContainingBlockS
 use crate::context::LayoutContext;
 use crate::dom_traversal::{Contents, NodeAndStyleInfo, NonReplacedContents, PseudoElementContentItem};
 use crate::formatting_contexts::IndependentFormattingContext;
-use crate::fragment_tree::{BaseFragmentInfo, BoxFragment, Fragment};
-use crate::geom::{LogicalVec2, PhysicalPoint, PhysicalRect, PhysicalSides, PhysicalSize};
+use crate::fragment_tree::{BaseFragmentInfo, BoxFragment, Fragment, PhysicalBoxSides};
+use crate::geom::{LogicalVec2, PhysicalPoint, PhysicalRect, PhysicalSize};
 use crate::positioned::PositioningContext;
 use crate::sizing::{InlineContentSizesResult, LazySize, SizeConstraint};
 use crate::style_ext::DisplayInside;
@@ -92,7 +92,7 @@ impl ImageFallback {
         vec![Fragment::Box(Arc::new(BoxFragment::new(
             BaseFragmentInfo::anonymous(), flow.base.style.clone(), layout.fragments,
             PhysicalRect::new(PhysicalPoint::origin(), size),
-            PhysicalSides::zero(), PhysicalSides::zero(), PhysicalSides::zero(), None,
+            PhysicalBoxSides::zero(), None,
         ))) ]
     }
 

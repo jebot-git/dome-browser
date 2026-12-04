@@ -28,9 +28,9 @@ use crate::dom_traversal::{Contents, NodeAndStyleInfo, NonReplacedContents};
 use crate::flow::BlockLevelBox;
 use crate::formatting_contexts::IndependentFormattingContext;
 use crate::fragment_tree::{
-    BaseFragmentInfo, BoxFragment, Fragment, FragmentAndLogicalRect, FragmentChildren, FragmentFlags,
+    BaseFragmentInfo, BoxFragment, Fragment, FragmentAndLogicalRect, FragmentChildren, FragmentFlags, PhysicalBoxSides,
 };
-use crate::geom::{LogicalRect, LogicalVec2, PhysicalPoint, PhysicalRect, PhysicalSides, PhysicalSize};
+use crate::geom::{LogicalRect, LogicalVec2, PhysicalPoint, PhysicalRect, PhysicalSize};
 use crate::positioned::PositioningContext;
 use crate::sizing::{LazySize, SizeConstraint};
 use crate::style_ext::{Display, DisplayInside};
@@ -308,9 +308,7 @@ impl ForeignObjects {
                 flow.base.style.clone(),
                 std::mem::take(&mut layout.fragments),
                 PhysicalRect::new(PhysicalPoint::origin(), bounds),
-                PhysicalSides::zero(),
-                PhysicalSides::zero(),
-                PhysicalSides::zero(),
+                PhysicalBoxSides::zero(),
                 None,
             );
             positioning.layout_collected_children(context, &mut fragment);
@@ -359,9 +357,7 @@ impl ForeignObjects {
                 ServoArc::new(style),
                 FragmentChildren::Logical(vec![FragmentAndLogicalRect::new(fragment, child_rect)]),
                 PhysicalRect::new(PhysicalPoint::origin(), bounds),
-                PhysicalSides::zero(),
-                PhysicalSides::zero(),
-                PhysicalSides::zero(),
+                PhysicalBoxSides::zero(),
                 None,
             );
             fragments.push(Fragment::Box(Arc::new(wrapper)));
